@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stratos Vanguard: Archipelago Run</title>
+<link rel="stylesheet" href="styles/hud.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="game" aria-label="Stratos Vanguard flight view"></canvas>
+<canvas id="hud" aria-hidden="true"></canvas>
+<div id="status" class="sr-only" role="status" aria-live="polite"></div>
+<div class="hud-buttons" role="group" aria-label="Flight controls">
+  <button id="btn-cam" type="button" title="Toggle chase / cockpit camera (C)">CAM</button>
+  <button id="btn-flaps" type="button" title="Flaps and landing gear (F)">FLAPS</button>
+  <button id="btn-pause" type="button" title="Pause (P)">PAUSE</button>
+  <button id="btn-mute" type="button" title="Mute sound (M)">SOUND</button>
+</div>
+<noscript><p class="noscript">Stratos Vanguard needs JavaScript to fly.</p></noscript>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
