@@ -1,9 +1,10 @@
 // The interceptor: a twin-tail delta-wing jet built from primitives, with
-// articulated ailerons and elevators, glowing afterburners, nav strobes,
-// wingtip condensation trails, and a live cockpit with three MFD screens.
+// articulated ailerons, elevators and rudders, glowing afterburners, nav
+// strobes, wingtip condensation trails, and a live cockpit (cockpitView.js).
 // The mesh faces +Z; main.js sets position and rotation (order YXZ) from the
 // flight state: rotation.y = heading, rotation.x = -pitch, rotation.z = -roll.
 import * as THREE from 'three';
+import { createCockpit } from './cockpitView.js';
 
 const TRAIL_POINTS = 42;
 
@@ -18,35 +19,6 @@ function makeGlowTexture() {
   g.addColorStop(1, 'rgba(255,80,10,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(canvas);
-}
-
-function makeReticleTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 160;
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, 256, 160);
-  ctx.strokeStyle = 'rgba(120,255,220,0.85)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(128, 80, 34, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(128, 80 - 52);
-  ctx.lineTo(128, 80 - 38);
-  ctx.moveTo(128, 80 + 38);
-  ctx.lineTo(128, 80 + 52);
-  ctx.moveTo(128 - 52, 80);
-  ctx.lineTo(128 - 38, 80);
-  ctx.moveTo(128 + 38, 80);
-  ctx.lineTo(128 + 52, 80);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(128 - 10, 80 + 46);
-  ctx.lineTo(128, 80 + 58);
-  ctx.lineTo(128 + 10, 80 + 46);
-  ctx.stroke();
   return new THREE.CanvasTexture(canvas);
 }
 
@@ -95,14 +67,17 @@ export function createAircraft(scene) {
   stripe.position.set(0, 0.06, -3.0);
   group.add(stripe);
 
-  // Twin tails, canted out, and a small ventral fin.
+  // Twin tails, canted out, and a small ventral fin. The tails are rudders:
+  // they deflect with yaw input.
   const finGeo = new THREE.BoxGeometry(0.14, 2.5, 2.1);
+  const rudders = [];
   for (const side of [-1, 1]) {
     const fin = new THREE.Mesh(finGeo, hullMat);
     fin.position.set(side * 1.05, 1.05, -3.7);
     fin.rotation.x = -0.42;
     fin.rotation.z = -side * 0.3;
     group.add(fin);
+    rudders.push(fin);
     const tip = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.5, 1.4), accentMat);
     tip.position.set(side * 1.22, 2.05, -4.15);
     tip.rotation.x = -0.42;
@@ -183,47 +158,10 @@ export function createAircraft(scene) {
   const trailL = makeTrail();
   const trailR = makeTrail();
 
-  // Cockpit interior: dashboard with three live MFDs, canopy bow, HUD combiner.
-  const cockpit = new THREE.Group();
-  cockpit.visible = false;
-  group.add(cockpit);
-  const dash = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.85, 0.55), new THREE.MeshStandardMaterial({ color: 0x14181d, roughness: 0.7 }));
-  dash.position.set(0, -0.3, 2.95);
-  dash.rotation.x = -0.28;
-  cockpit.add(dash);
-  function makeMfd(x) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 208;
-    const texture = new THREE.CanvasTexture(canvas);
-    const screen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.85, 0.68),
-      new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide }),
-    );
-    screen.position.set(x, 0.25, 2.55);
-    screen.rotation.set(-0.28, Math.PI, 0);
-    cockpit.add(screen);
-    return { canvas, ctx: canvas.getContext('2d'), texture };
-  }
-  const mfdRadar = makeMfd(-0.88);
-  const mfdAttitude = makeMfd(0);
-  const mfdSystems = makeMfd(0.88);
-  // Canopy bow and side rails framing the pilot's view.
-  const bow = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.05, 8, 24, Math.PI), darkMat);
-  bow.position.set(0, 0.55, 4.0);
-  cockpit.add(bow);
-  for (const side of [-1, 1]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 2.6), darkMat);
-    rail.position.set(side * 1.05, 0.55, 1.9);
-    rail.rotation.x = 0.18;
-    cockpit.add(rail);
-  }
-  const combiner = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.95, 0.6),
-    new THREE.MeshBasicMaterial({ map: makeReticleTexture(), transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide }),
-  );
-  combiner.position.set(0, 0.3, 3.2);
-  cockpit.add(combiner);
+  // The live cockpit (dashboard, MFDs, gauges, canopy bow, HUD combiner)
+  // lives in cockpitView.js; this handle drives its screens.
+  const cockpitHandle = createCockpit(group);
+  const cockpit = cockpitHandle.group;
 
   const tipL = new THREE.Object3D();
   tipL.position.set(-5.6, 0, -1.2);
@@ -231,8 +169,6 @@ export function createAircraft(scene) {
   const tipR = new THREE.Object3D();
   tipR.position.set(5.6, 0, -1.2);
   group.add(tipR);
-
-  let frame = 0;
 
   function pushTrail(trail, worldPos, keep) {
     trail.points.unshift(worldPos.clone());
@@ -249,105 +185,6 @@ export function createAircraft(scene) {
     trail.line.visible = trail.points.length > 2;
   }
 
-  function drawRadar(ctx, info) {
-    ctx.fillStyle = '#04120a';
-    ctx.fillRect(0, 0, 256, 208);
-    ctx.strokeStyle = '#1d5c33';
-    ctx.lineWidth = 1;
-    for (const r of [42, 78]) {
-      ctx.beginPath();
-      ctx.arc(128, 104, r, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.moveTo(128, 12);
-    ctx.lineTo(128, 196);
-    ctx.moveTo(36, 104);
-    ctx.lineTo(220, 104);
-    ctx.stroke();
-    const scale = 0.055;
-    ctx.fillStyle = '#7dffb0';
-    for (const ring of info.rings) {
-      const dx = (ring.x - info.x) * scale;
-      const dz = (ring.z - info.z) * scale;
-      const rx = 128 + dx * Math.cos(info.heading) - dz * Math.sin(info.heading);
-      const ry = 104 - (dx * Math.sin(info.heading) + dz * Math.cos(info.heading));
-      ctx.beginPath();
-      ctx.arc(rx, ry, ring.active ? 7 : 4, 0, Math.PI * 2);
-      ctx.fillStyle = ring.active ? '#37f5ff' : ring.done ? '#ffd24a' : '#2a9e57';
-      ctx.fill();
-      ctx.fillStyle = '#7dffb0';
-    }
-    ctx.fillStyle = '#e8fff2';
-    ctx.beginPath();
-    ctx.moveTo(128, 92);
-    ctx.lineTo(120, 112);
-    ctx.lineTo(136, 112);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#37f5ff';
-    ctx.font = 'bold 15px monospace';
-    ctx.fillText('RDR', 10, 22);
-  }
-
-  function drawAttitude(ctx, info) {
-    ctx.fillStyle = '#0a1626';
-    ctx.fillRect(0, 0, 256, 208);
-    ctx.save();
-    ctx.translate(128, 104);
-    ctx.rotate(-info.roll);
-    ctx.fillStyle = '#274b7a';
-    ctx.fillRect(-140, -140, 280, 140 - info.pitch * 90);
-    ctx.fillStyle = '#7a5a28';
-    ctx.fillRect(-140, -info.pitch * 90, 280, 140 + info.pitch * 90);
-    ctx.strokeStyle = '#e8f2ff';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-140, -info.pitch * 90);
-    ctx.lineTo(140, -info.pitch * 90);
-    ctx.stroke();
-    ctx.restore();
-    ctx.strokeStyle = '#ffd24a';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(108, 104);
-    ctx.lineTo(128, 104);
-    ctx.lineTo(148, 104);
-    ctx.stroke();
-    ctx.fillStyle = '#e8f2ff';
-    ctx.font = 'bold 16px monospace';
-    ctx.fillText(`ALT ${Math.round(info.alt)}m`, 12, 26);
-    ctx.fillText(`SPD ${Math.round(info.knots)}kt`, 12, 198);
-    ctx.fillText(`THR ${Math.round(info.throttle * 100)}%`, 148, 26);
-  }
-
-  function drawSystems(ctx, info) {
-    ctx.fillStyle = '#0d0d12';
-    ctx.fillRect(0, 0, 256, 208);
-    ctx.fillStyle = '#e8f2ff';
-    ctx.font = 'bold 16px monospace';
-    ctx.fillText('SYS', 12, 26);
-    const rows = [
-      ['FUEL', info.fuel / 100, info.fuel < 20 ? '#ff5a4a' : '#37f5ff'],
-      ['G', Math.min(1, info.g / 5), info.g > 3.5 ? '#ffb02a' : '#7dffb0'],
-      ['BOOST', info.boost ? 1 : 0, '#ff9a2a'],
-    ];
-    rows.forEach((row, i) => {
-      const y = 58 + i * 42;
-      ctx.fillStyle = '#8b93a3';
-      ctx.font = '14px monospace';
-      ctx.fillText(row[0], 12, y);
-      ctx.fillStyle = '#1c2430';
-      ctx.fillRect(70, y - 12, 150, 16);
-      ctx.fillStyle = row[2];
-      ctx.fillRect(70, y - 12, 150 * Math.max(0, Math.min(1, row[1])), 16);
-    });
-    ctx.fillStyle = info.gear ? '#7dffb0' : '#8b93a3';
-    ctx.fillText(`GEAR ${info.gear ? 'DOWN' : 'UP'}`, 12, 188);
-    ctx.fillStyle = info.flaps ? '#7dffb0' : '#8b93a3';
-    ctx.fillText(`FLAPS ${info.flaps ? 'ON' : 'OFF'}`, 140, 188);
-  }
-
   return {
     group,
     cockpit,
@@ -359,6 +196,8 @@ export function createAircraft(scene) {
       aileronR.rotation.x = -input.roll * 0.55;
       elevatorL.rotation.x = -input.pitch * 0.5;
       elevatorR.rotation.x = -input.pitch * 0.5;
+      rudders[0].rotation.y = input.yaw * 0.35;
+      rudders[1].rotation.y = input.yaw * 0.35;
       const burner = state.afterburner ? 1 : state.throttle > 0.75 ? 0.55 : 0.3;
       const flicker = 0.9 + 0.18 * Math.sin(time * 43) + 0.08 * Math.sin(time * 71);
       for (let i = 0; i < flames.length; i += 1) {
@@ -381,16 +220,9 @@ export function createAircraft(scene) {
       pushTrail(trailL, pL, keep);
       pushTrail(trailR, pR, keep);
     },
-    /** Redraw the three cockpit MFD screens (throttled by the caller). */
+    /** Redraw the cockpit MFD screens and gauges (cockpitView.js). */
     updateCockpit(info) {
-      frame += 1;
-      if (frame % 3 !== 0) return;
-      drawRadar(mfdRadar.ctx, info);
-      mfdRadar.texture.needsUpdate = true;
-      drawAttitude(mfdAttitude.ctx, info);
-      mfdAttitude.texture.needsUpdate = true;
-      drawSystems(mfdSystems.ctx, info);
-      mfdSystems.texture.needsUpdate = true;
+      cockpitHandle.update(info);
     },
   };
 }

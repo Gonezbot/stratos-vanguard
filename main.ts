@@ -13,7 +13,7 @@
 // The output is deterministic: the same game/ and screenshots/ always produce
 // byte-identical files in the output directory.
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -21,11 +21,24 @@ import { buildDossier } from './vendor/makefun-game.ts';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
+/** Copy a directory tree, raw bytes, entries sorted by code point, skipping
+    OS junk files so the output is byte-deterministic. */
+function copyDir(src: string, dest: string): void {
+  mkdirSync(dest, { recursive: true });
+  const entries = readdirSync(src).sort();
+  for (const entry of entries) {
+    if (entry === '.DS_Store' || entry === 'Thumbs.db') continue;
+    const from = join(src, entry);
+    const to = join(dest, entry);
+    if (statSync(from).isDirectory()) copyDir(from, to);
+    else copyFileSync(from, to);
+  }
+}
+
 mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
+copyDir(join(here, 'game'), join(out, 'game'));
 if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+  copyDir(join(here, 'screenshots'), join(out, 'screenshots'));
 }
 
 // The scorer's own caps (reference/gate.json): only text_max_bytes shapes the

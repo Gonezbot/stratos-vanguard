@@ -19,20 +19,37 @@ const WORLD_SEED = 20261126;
 const BEST_KEY = 'stratos-vanguard.best';
 const MAX_FRAME = 0.25;
 const CAMERA_BLEND_RATE = 3.2;
+const CRASH_RESPAWN_SECONDS = 2;
+const CRASH_PENALTY = 150;
 
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
 const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const testMode = params.get('test') === '1';
 
 const canvas = document.getElementById('game');
 const hudCanvas = document.getElementById('hud');
 const status = document.getElementById('status');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+} catch (error) {
+  status.textContent = 'Stratos Vanguard needs WebGL to fly. This browser or device has no WebGL, so the game cannot start.';
+  const note = document.createElement('p');
+  note.className = 'noscript';
+  note.textContent = 'Stratos Vanguard needs WebGL to fly. Please open it in a desktop browser with WebGL enabled.';
+  document.body.appendChild(note);
+  throw error;
+}
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
+canvas.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault();
+  status.textContent = 'The graphics context was lost. Reload the page to fly again.';
+});
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(68, 2, 0.1, 9000);
@@ -50,6 +67,7 @@ let cameraMode = 'chase';
 let viewBlend = 0;
 let showHelp = false;
 let paused = false;
+let invertPitch = false;
 let best = 0;
 let message = '';
 let messageColor = '#eef6ff';
@@ -57,6 +75,10 @@ let messageAt = -100;
 let time = 0;
 let missionTime = 0;
 let timeUp = false;
+let crashTimer = -1;
+let crashFlash = -100;
+let landingGrade = '';
+let timeOfDay = 'golden';
 
 try {
   best = Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
@@ -89,11 +111,38 @@ function resetMission() {
   missionTime = 0;
   timeUp = false;
   message = '';
+  crashTimer = -1;
+  landingGrade = '';
+}
+
+/** Put the jet back at the last captured ring after a crash, with a penalty. */
+function respawnAfterCrash() {
+  const point = course.respawnPoint();
+  const reason = state.crashReason;
+  state = createFlightState(world.start);
+  state.landed = false;
+  state.x = point.x;
+  state.y = point.y;
+  state.z = point.z;
+  state.heading = point.heading;
+  state.speed = 120;
+  state.throttle = 0.7;
+  state.fuel = 100;
+  input = createFlightInput();
+  course.applyCrashPenalty(CRASH_PENALTY);
+  crashTimer = -1;
+  showMessage(`RESPAWNED  -${CRASH_PENALTY}`, '#ffb02a');
+  announce(`Crashed: ${reason}. Respawned at the last ring.`);
 }
 
 // --- Input: keyboard plus a hold-to-steer mouse yoke. ---
+// Physical key codes (event.code), never event.key: with Shift held, key
+// turns 'w' into 'W' and pitch would stop responding, and code stays usable
+// on AZERTY layouts. Never Ctrl: Ctrl+W closes the tab and pages cannot
+// block it.
 const keys = new Set();
 const mouse = { active: false, x: 0, y: 0, steer: false };
+let wheelDelta = 0;
 
 function readStick() {
   input.pitch = 0;
@@ -101,22 +150,29 @@ function readStick() {
   input.yaw = 0;
   input.throttleDelta = 0;
   input.boost = false;
-  if (keys.has('KeyW') || keys.has('ArrowUp')) input.pitch += 1;
-  if (keys.has('KeyS') || keys.has('ArrowDown')) input.pitch -= 1;
+  // Stick convention: W / Up pushes the nose down, S / Down pulls it up.
+  if (keys.has('KeyW') || keys.has('ArrowUp')) input.pitch -= 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) input.pitch += 1;
   if (keys.has('KeyA') || keys.has('ArrowLeft')) input.roll -= 1;
   if (keys.has('KeyD') || keys.has('ArrowRight')) input.roll += 1;
   if (keys.has('KeyQ')) input.yaw -= 1;
   if (keys.has('KeyE')) input.yaw += 1;
   if (keys.has('ShiftLeft') || keys.has('ShiftRight')) input.throttleDelta += 0.55 * STEP * 60 * 0.016;
-  if (keys.has('ControlLeft') || keys.has('ControlRight')) input.throttleDelta -= 0.55 * STEP * 60 * 0.016;
+  if (keys.has('KeyZ')) input.throttleDelta -= 0.55 * STEP * 60 * 0.016;
+  if (wheelDelta !== 0) {
+    input.throttleDelta += wheelDelta * 0.0022;
+    wheelDelta = 0;
+  }
   if (keys.has('Space')) input.boost = true;
   if (mouse.steer) {
     const rect = canvas.getBoundingClientRect();
     const nx = (mouse.x - rect.left) / Math.max(1, rect.width) * 2 - 1;
     const ny = (mouse.y - rect.top) / Math.max(1, rect.height) * 2 - 1;
     input.roll += Math.max(-1, Math.min(1, nx * 1.1));
-    input.pitch += Math.max(-1, Math.min(1, -ny * 1.1));
+    // Stick: drag down (pull) raises the nose, drag up lowers it.
+    input.pitch += Math.max(-1, Math.min(1, ny * 1.1));
   }
+  if (invertPitch) input.pitch = -input.pitch;
   input.pitch = Math.max(-1, Math.min(1, input.pitch));
   input.roll = Math.max(-1, Math.min(1, input.roll));
 }
@@ -129,8 +185,26 @@ function toggleCamera() {
 
 function toggleFlaps() {
   state.flaps = !state.flaps;
-  state.gear = state.flaps;
-  announce(state.flaps ? 'Flaps and gear down.' : 'Flaps and gear up.');
+  audio.clunk();
+  announce(state.flaps ? 'Flaps down.' : 'Flaps up.');
+}
+
+function toggleGear() {
+  state.gear = !state.gear;
+  audio.clunk();
+  announce(state.gear ? 'Gear down.' : 'Gear up.');
+}
+
+function toggleTimeOfDay() {
+  timeOfDay = world.cycleTimeOfDay();
+  renderer.toneMappingExposure = timeOfDay === 'dusk' ? 1.0 : timeOfDay === 'midday' ? 1.0 : 1.05;
+  showMessage(`TIME OF DAY — ${timeOfDay.toUpperCase()}`, '#37f5ff');
+  announce(`Time of day: ${timeOfDay}.`);
+}
+
+function toggleInvert() {
+  invertPitch = !invertPitch;
+  announce(invertPitch ? 'Pitch inverted.' : 'Pitch normal.');
 }
 
 function togglePause() {
@@ -164,6 +238,9 @@ window.addEventListener('keydown', (event) => {
   else if (event.code === 'KeyR' && screen !== 'title') { resetMission(); screen = 'play'; announce('Mission reset.'); }
   else if (event.code === 'KeyC') toggleCamera();
   else if (event.code === 'KeyF') toggleFlaps();
+  else if (event.code === 'KeyG') toggleGear();
+  else if (event.code === 'KeyT') toggleTimeOfDay();
+  else if (event.code === 'KeyI') toggleInvert();
   else if (event.code === 'KeyP' || event.code === 'Escape') togglePause();
   else if (event.code === 'KeyH') showHelp = !showHelp;
   else if (event.code === 'KeyM') audio.setMuted(!audio.muted);
@@ -173,6 +250,9 @@ window.addEventListener('keydown', (event) => {
 });
 window.addEventListener('keyup', (event) => keys.delete(event.code));
 window.addEventListener('blur', () => keys.clear());
+window.addEventListener('wheel', (event) => {
+  wheelDelta += event.deltaY < 0 ? 1 : -1;
+}, { passive: true });
 
 canvas.addEventListener('mousedown', (event) => {
   audio.ensure();
@@ -195,6 +275,8 @@ document.addEventListener('visibilitychange', () => {
 for (const [id, fn] of [
   ['btn-cam', toggleCamera],
   ['btn-flaps', toggleFlaps],
+  ['btn-gear', toggleGear],
+  ['btn-time', toggleTimeOfDay],
   ['btn-pause', togglePause],
   ['btn-mute', () => audio.setMuted(!audio.muted)],
 ]) {
@@ -219,9 +301,10 @@ const chasePos = new THREE.Vector3(0, 60, -40);
 const cockpitPos = new THREE.Vector3();
 const cockpitQuat = new THREE.Quaternion();
 const flipY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
-const pitchDown = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.15);
+const pitchDown = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.18);
 const tmpVec = new THREE.Vector3();
 const tmpQuat = new THREE.Quaternion();
+let currentFov = 68;
 
 function chaseCamera(dt) {
   const forward = tmpVec.set(Math.sin(state.heading), 0, Math.cos(state.heading));
@@ -237,7 +320,7 @@ function chaseCamera(dt) {
 
 function cockpitCamera() {
   aircraft.group.updateMatrixWorld(true);
-  cockpitPos.set(0, 0.85, 1.3).applyMatrix4(aircraft.group.matrixWorld);
+  cockpitPos.set(0, 1.05, 1.15).applyMatrix4(aircraft.group.matrixWorld);
   cockpitQuat.copy(aircraft.group.quaternion).multiply(flipY).multiply(pitchDown);
   return cockpitPos;
 }
@@ -260,28 +343,49 @@ function updateCamera(dt) {
     const q = tmpQuat.copy(camera.quaternion);
     camera.quaternion.slerpQuaternions(q, cockpitQuat, viewBlend);
     if (viewBlend > 0.98) camera.quaternion.copy(cockpitQuat);
+  } else {
+    // Chase view: the camera banks a little with the jet and the field of
+    // view widens with speed.
+    camera.rotateZ(-state.roll * 0.35);
+  }
+  const wantFov = 68 + Math.max(0, Math.min(1, (state.speed - 60) / 150)) * 10;
+  if (Math.abs(wantFov - currentFov) > 0.1) {
+    currentFov = wantFov;
+    camera.fov = currentFov;
+    camera.updateProjectionMatrix();
   }
 }
 
 // --- One physics step, its events and their sounds and messages. ---
 function step() {
   readStick();
+  // A crash freezes the jet for two seconds, then respawns at the last ring.
+  if (crashTimer >= 0) {
+    crashTimer -= STEP;
+    if (crashTimer < 0) respawnAfterCrash();
+    return;
+  }
   const events = stepFlight(state, input, STEP, world, course.mission.fuelMultiplier);
   if (events & EVENT_CRASHED) {
     audio.crashed();
-    endGame(true);
+    crashTimer = CRASH_RESPAWN_SECONDS;
+    crashFlash = time;
+    showMessage(`CRASH — ${state.crashReason.toUpperCase()}`, '#ff5a4a');
+    announce(`Crashed: ${state.crashReason}. Respawning.`);
     return;
   }
   if (events & EVENT_LANDED) {
     audio.landed();
-    const bonus = course.landBonus(state.fuel, missionTime);
-    showMessage(`LANDED  +${bonus}`, '#7dffb0');
+    landingGrade = state.lastLanding ? state.lastLanding.grade : 'C';
+    const bonus = course.landBonus(landingGrade, state.fuel, missionTime);
+    showMessage(`LANDED  GRADE ${landingGrade}  +${bonus}`, '#7dffb0');
     if (course.captured >= course.total) {
       endGame(false);
       return;
     }
   }
   if (events & EVENT_TAKEOFF) showMessage('AIRBORNE', '#7dffb0');
+  if (events & EVENT_STALL) audio.stall();
   if (events & EVENT_LOW_FUEL) {
     showMessage('LOW FUEL', '#ff5a4a');
     audio.warn();
@@ -294,11 +398,12 @@ function step() {
   const result = course.update(new THREE.Vector3(state.x, state.y, state.z), STEP, time);
   if (result === 'captured') {
     audio.ring(course.combo);
-    showMessage(`RING ${course.captured}/${course.total}  +${100 * (course.combo - 1)}`, '#37f5ff');
+    showMessage(`RING ${course.captured}/${course.total}  +${course.lastRingBonus}`, '#37f5ff');
   } else if (result === 'missed') {
     showMessage(`RING MISSED — COMBO LOST`, '#ffb02a');
   } else if (result === 'expired') {
     showMessage('TIME UP', '#ff5a4a');
+    state.crashReason = 'Out of time';
     endGame(true);
   }
 }
@@ -312,6 +417,11 @@ function hudView() {
     active: i === course.activeIndex,
     done: ring.state === 'done',
   }));
+  // Project the next target to the screen for the guide arrow.
+  const projected = new THREE.Vector3(target.position.x, target.position.y, target.position.z).project(camera);
+  const targetX = (projected.x * 0.5 + 0.5) * window.innerWidth;
+  const targetY = (-projected.y * 0.5 + 0.5) * window.innerHeight;
+  const targetVisible = projected.z < 1 && targetX >= 0 && targetX <= window.innerWidth && targetY >= 0 && targetY <= window.innerHeight;
   return {
     screen,
     camera: cameraMode,
@@ -319,29 +429,36 @@ function hudView() {
     showHelp,
     alt: Math.max(0, state.y),
     altFt: altitudeFeet(state),
+    verticalSpeed: state.verticalSpeed,
     knots: speedKnots(state),
     heading: headingDegrees(state),
     pitch: state.pitch,
     roll: state.roll,
     throttle: state.throttle,
     boost: state.afterburner,
+    boostEnergy: state.boostEnergy,
     g: state.gForce,
     fuel: state.fuel,
     gear: state.gear,
     flaps: state.flaps,
     score: course.score,
     combo: course.combo,
+    maxCombo: course.maxCombo,
     ringsDone: course.captured,
     ringsMissed: course.missed,
     ringsTotal: course.total,
     missionName: course.mission.name,
     missionBrief: course.mission.brief,
+    missionTime,
+    landingGrade,
     timeLeft: course.mission.timeLimit > 0 ? course.timeLeft : 0,
     lowFuel: state.fuel <= 20,
     terrainWarn: state.terrainWarned && state.verticalSpeed < 0,
     message,
     messageColor,
     messageAge: time - messageAt,
+    crashFlash: crashTimer >= 0 ? Math.max(0, 1 - (time - crashFlash) / 0.6) : 0,
+    timeOfDay,
     radarRings,
     x: state.x,
     z: state.z,
@@ -350,17 +467,23 @@ function hudView() {
     selectedMission: missionIndex,
     crashReason: state.crashReason,
     targetKind: target.kind,
+    targetX,
+    targetY,
+    targetVisible,
+    targetDist: course.distanceToTarget(new THREE.Vector3(state.x, state.y, state.z)),
   };
 }
 
 function renderFrame(dt) {
   world.update(dt, time);
+  world.setPapiFrom(state.x, state.y, state.z);
   aircraft.setAttitude(state, input, time);
   aircraft.updateTrails(state);
   aircraft.updateCockpit({
     x: state.x, z: state.z, heading: state.heading, pitch: state.pitch, roll: state.roll,
     alt: Math.max(0, state.y), knots: speedKnots(state), throttle: state.throttle,
-    fuel: state.fuel, g: state.gForce, boost: state.afterburner, gear: state.gear, flaps: state.flaps,
+    fuel: state.fuel, g: state.gForce, boost: state.afterburner, boostEnergy: state.boostEnergy,
+    gear: state.gear, flaps: state.flaps,
     rings: course.rings.map((ring, i) => ({ x: ring.centre.x, z: ring.centre.z, active: i === course.activeIndex, done: ring.state === 'done' })),
   });
   updateCamera(dt);
@@ -374,14 +497,17 @@ function stageShot(name) {
   const random = createSeededRandom(seed);
   void random;
   course.reset();
-  if (name === 'runway') {
+  // Shot 2 — dusk, cockpit, on final approach: the last ring sits on the
+  // glide path to the runway, gear down, PAPI two white / two red.
+  if (name === '2' || name === 'runway') {
+    world.setTimeOfDay('dusk');
+    timeOfDay = 'dusk';
     missionIndex = 0;
-    course = createCourse(scene, MISSIONS[0], world);
-    course.setStage(7, 7, 700, 8);
+    course.setStage(13, 13, 1950, 6);
     state = createFlightState(world.start);
     state.landed = false;
     state.x = 0;
-    state.y = 42;
+    state.y = 23.3;
     state.z = 300;
     state.heading = 0;
     state.pitch = -0.06;
@@ -392,16 +518,18 @@ function stageShot(name) {
     state.flaps = true;
     cameraMode = 'cockpit';
     viewBlend = 1;
-  } else if (name === 'high') {
+  } else if (name === '3' || name === 'high') {
+    // Shot 3 — midday, chase, above the cloud layer over the archipelago.
+    world.setTimeOfDay('midday');
+    timeOfDay = 'midday';
     missionIndex = 0;
-    course = createCourse(scene, MISSIONS[0], world);
-    course.setStage(2, 2, 200, 3);
+    course.setStage(10, 10, 1250, 4);
     state = createFlightState(world.start);
     state.landed = false;
-    state.x = 700;
-    state.y = 430;
-    state.z = 500;
-    state.heading = 0.05;
+    state.x = 519;
+    state.y = 540;
+    state.z = 259;
+    state.heading = 2.2;
     state.pitch = -0.04;
     state.roll = -0.28;
     state.speed = 195;
@@ -409,32 +537,43 @@ function stageShot(name) {
     state.afterburner = true;
     cameraMode = 'chase';
     viewBlend = 0;
-  } else if (name === 'dive') {
-    missionIndex = 1;
-    course = createCourse(scene, MISSIONS[1], world);
-    course.setStage(3, 3, 300, 4);
-    state = createFlightState(world.start);
-    state.landed = false;
-    state.x = 80;
-    state.y = 82;
-    state.z = -520;
-    state.heading = 3.05;
-    state.pitch = -0.14;
-    state.roll = 0.85;
-    state.speed = 165;
-    state.throttle = 0.8;
-    cameraMode = 'cockpit';
-    viewBlend = 1;
-  } else {
-    // cover: chase view, banking through the canyon toward the rings.
+  } else if (name === '4' || name === 'touchdown') {
+    // Shot 4 — golden hour, chase, just after touchdown: the mission is
+    // complete and the results panel is up with an S landing grade.
+    world.setTimeOfDay('golden');
+    timeOfDay = 'golden';
     missionIndex = 0;
-    course = createCourse(scene, MISSIONS[0], world);
-    course.setStage(6, 6, 600, 7);
+    course.completeAll(2450, 8);
+    state = createFlightState(world.start);
+    state.landed = true;
+    state.x = 0;
+    state.y = 17.5;
+    state.z = 600;
+    state.heading = 0;
+    state.pitch = 0;
+    state.roll = 0;
+    state.speed = 18;
+    state.throttle = 0;
+    state.gear = true;
+    state.flaps = true;
+    state.lastLanding = { grade: 'S', sink: 0.9, offset: 3, zone: 0.2 };
+    landingGrade = 'S';
+    missionTime = 268;
+    cameraMode = 'chase';
+    viewBlend = 0;
+    screen = 'landed';
+    if (course.score > best) best = course.score;
+  } else {
+    // Shot 1 — cover: golden hour, chase, banking through the canyon rings.
+    world.setTimeOfDay('golden');
+    timeOfDay = 'golden';
+    missionIndex = 0;
+    course.setStage(5, 5, 550, 3);
     state = createFlightState(world.start);
     state.landed = false;
-    state.x = -30;
-    state.y = 72;
-    state.z = -420;
+    state.x = -40;
+    state.y = 70;
+    state.z = -600;
     state.heading = 0.06;
     state.pitch = 0.02;
     state.roll = 0.45;
@@ -445,7 +584,7 @@ function stageShot(name) {
     viewBlend = 0;
   }
   aircraft.cockpit.visible = cameraMode === 'cockpit';
-  screen = 'play';
+  if (screen !== 'landed') screen = 'play';
   input = createFlightInput();
   if (cameraMode === 'chase') {
     const dist = 19 + state.speed * 0.03;
@@ -454,6 +593,9 @@ function stageShot(name) {
   let painted = 0;
   function paint() {
     time += 1 / 30;
+    // Refresh the course (ring distance labels) so staged shots never show
+    // a stale label; the jet does not move here, so nothing is captured.
+    course.update(new THREE.Vector3(state.x, state.y, state.z), 1 / 30, time);
     renderFrame(1 / 30);
     painted += 1;
     if (painted < 12) requestAnimationFrame(paint);
@@ -496,6 +638,25 @@ function runGame() {
   }
   requestAnimationFrame(frame);
 }
+
+/** Test hooks for the smoke test (?test=1): state, input and actions. */
+window.__game = {
+  get state() { return state; },
+  get course() { return course; },
+  get screen() { return screen; },
+  get crashTimer() { return crashTimer; },
+  get input() { return input; },
+  setInput(next) { Object.assign(input, next); },
+  start() { startGame(); },
+  reset() { resetMission(); screen = 'play'; },
+  setCamera(mode) { cameraMode = mode; viewBlend = mode === 'cockpit' ? 1 : 0; },
+  step() { step(); },
+  update() { update(); },
+  setState(next) { Object.assign(state, next); },
+  setCourseStage(index, capturedValue, scoreValue, comboValue) {
+    course.setStage(index, capturedValue, scoreValue, comboValue);
+  },
+};
 
 if (shot) stageShot(shot);
 else runGame();

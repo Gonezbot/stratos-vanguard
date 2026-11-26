@@ -142,11 +142,50 @@ function makeSeaTexture() {
   return texture;
 }
 
-function makeSkyMaterial(sunDir) {
+/** Three lighting presets, cycled with T: golden hour, dusk, midday. */
+const TIME_OF_DAY = {
+  golden: {
+    name: 'GOLDEN HOUR',
+    zenith: [0.10, 0.20, 0.45], mid: [0.55, 0.42, 0.55], horizon: [1.00, 0.62, 0.30],
+    sunColor: [1.0, 0.75, 0.42], glowColor: [0.9, 0.45, 0.18],
+    sunDir: [-0.55, 0.28, -0.79], sun: 0xffd9a0, sunIntensity: 2.4,
+    hemiSky: 0x8fb4ff, hemiGround: 0x3a5f4a, hemiIntensity: 0.85,
+    fog: 0xe8965e, fogNear: 900, fogFar: 4600, sea: 0x9fd4e8, seaSpec: 0xffd9a0,
+    cloud: 0xfff4e8, exposure: 1.05,
+  },
+  dusk: {
+    name: 'DUSK',
+    zenith: [0.05, 0.06, 0.22], mid: [0.35, 0.18, 0.38], horizon: [0.95, 0.38, 0.28],
+    sunColor: [1.0, 0.5, 0.25], glowColor: [0.8, 0.25, 0.35],
+    sunDir: [-0.72, 0.10, -0.62], sun: 0xff9a5c, sunIntensity: 1.7,
+    hemiSky: 0x5a6ea8, hemiGround: 0x2a2f3a, hemiIntensity: 0.6,
+    fog: 0x8a5570, fogNear: 800, fogFar: 4200, sea: 0x5a7fa0, seaSpec: 0xff8a5c,
+    cloud: 0xe8b8c8, exposure: 1.0,
+  },
+  midday: {
+    name: 'MIDDAY',
+    zenith: [0.12, 0.35, 0.72], mid: [0.45, 0.65, 0.85], horizon: [0.85, 0.90, 0.95],
+    sunColor: [1.0, 0.95, 0.80], glowColor: [0.9, 0.9, 0.7],
+    sunDir: [-0.25, 0.85, -0.35], sun: 0xfff2d8, sunIntensity: 2.8,
+    hemiSky: 0xbdd8ff, hemiGround: 0x4a6a4a, hemiIntensity: 1.0,
+    fog: 0xcfe0ea, fogNear: 1100, fogFar: 5200, sea: 0x7fc8e8, seaSpec: 0xffffff,
+    cloud: 0xffffff, exposure: 1.0,
+  },
+};
+const TIME_OF_DAY_ORDER = ['golden', 'dusk', 'midday'];
+
+function makeSkyMaterial() {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
-    uniforms: { sunDir: { value: sunDir } },
+    uniforms: {
+      sunDir: { value: new THREE.Vector3(-0.55, 0.28, -0.79).normalize() },
+      zenith: { value: new THREE.Vector3(0.10, 0.20, 0.45) },
+      mid: { value: new THREE.Vector3(0.55, 0.42, 0.55) },
+      horizon: { value: new THREE.Vector3(1.00, 0.62, 0.30) },
+      sunColor: { value: new THREE.Vector3(1.0, 0.75, 0.42) },
+      glowColor: { value: new THREE.Vector3(0.9, 0.45, 0.18) },
+    },
     vertexShader: `
       varying vec3 vDir;
       void main() {
@@ -156,16 +195,18 @@ function makeSkyMaterial(sunDir) {
     fragmentShader: `
       varying vec3 vDir;
       uniform vec3 sunDir;
+      uniform vec3 zenith;
+      uniform vec3 mid;
+      uniform vec3 horizon;
+      uniform vec3 sunColor;
+      uniform vec3 glowColor;
       void main() {
         float h = clamp(vDir.y, -0.08, 1.0);
-        vec3 zenith = vec3(0.10, 0.20, 0.45);
-        vec3 mid = vec3(0.55, 0.42, 0.55);
-        vec3 horizon = vec3(1.00, 0.62, 0.30);
         vec3 col = mix(horizon, mid, smoothstep(0.0, 0.22, h));
         col = mix(col, zenith, smoothstep(0.18, 0.75, h));
         float sun = pow(max(dot(normalize(vDir), normalize(sunDir)), 0.0), 90.0);
         float glow = pow(max(dot(normalize(vDir), normalize(sunDir)), 0.0), 6.0);
-        col += vec3(1.0, 0.75, 0.42) * sun * 1.6 + vec3(0.9, 0.45, 0.18) * glow * 0.45;
+        col += sunColor * sun * 1.6 + glowColor * glow * 0.45;
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
@@ -177,28 +218,29 @@ function makeSkyMaterial(sunDir) {
  */
 export function createWorld(scene, seed) {
   const random = createSeededRandom(seed);
-  const sunDir = new THREE.Vector3(-0.55, 0.28, -0.79).normalize();
+  let timeOfDay = 'golden';
+  let preset = TIME_OF_DAY[timeOfDay];
+  const sunDir = new THREE.Vector3(...preset.sunDir).normalize();
 
-  scene.fog = new THREE.Fog(0xe8965e, 900, 4600);
-
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(6500, 24, 16), makeSkyMaterial(sunDir));
+  const skyMaterial = makeSkyMaterial();
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(6500, 24, 16), skyMaterial);
   scene.add(sky);
 
-  const sun = new THREE.DirectionalLight(0xffd9a0, 2.4);
+  const sun = new THREE.DirectionalLight(preset.sun, preset.sunIntensity);
   sun.position.copy(sunDir).multiplyScalar(1000);
   scene.add(sun);
-  scene.add(new THREE.HemisphereLight(0x8fb4ff, 0x3a5f4a, 0.85));
+  const hemi = new THREE.HemisphereLight(preset.hemiSky, preset.hemiGround, preset.hemiIntensity);
+  scene.add(hemi);
+  scene.fog = new THREE.Fog(preset.fog, preset.fogNear, preset.fogFar);
 
   const seaTexture = makeSeaTexture();
-  const sea = new THREE.Mesh(
-    new THREE.PlaneGeometry(9000, 9000),
-    new THREE.MeshPhongMaterial({
-      map: seaTexture,
-      color: 0x9fd4e8,
-      specular: 0xffd9a0,
-      shininess: 130,
-    }),
-  );
+  const seaMaterial = new THREE.MeshPhongMaterial({
+    map: seaTexture,
+    color: preset.sea,
+    specular: preset.seaSpec,
+    shininess: 130,
+  });
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), seaMaterial);
   sea.rotation.x = -Math.PI / 2;
   sea.position.y = SEA_LEVEL;
   scene.add(sea);
@@ -251,7 +293,7 @@ export function createWorld(scene, seed) {
 
   // Clouds: low-poly puffs drifting over the sea, below the high flight path.
   const clouds = [];
-  const cloudMat = new THREE.MeshLambertMaterial({ color: 0xfff4e8, transparent: true, opacity: 0.88 });
+  const cloudMat = new THREE.MeshLambertMaterial({ color: preset.cloud, transparent: true, opacity: 0.88 });
   const puffGeo = new THREE.IcosahedronGeometry(1, 0);
   for (let i = 0; i < 20; i += 1) {
     const group = new THREE.Group();
@@ -291,15 +333,18 @@ export function createWorld(scene, seed) {
       runwayGroup.add(lamp);
     }
   }
-  // PAPI: two red, two white beside the threshold, on glidepath.
+  // PAPI: two red, two white beside the threshold, on glidepath. Each lamp
+  // flips at its own angle (2.5 / 2.83 / 3.17 / 3.5 degrees), so the four
+  // together read the aircraft's real glide-path angle.
   const papiColors = [0xff2a22, 0xff2a22, 0xffffff, 0xffffff];
   const papiLights = [];
+  const papiAngles = [2.5, 2.83, 3.17, 3.5];
   papiColors.forEach((color, i) => {
     const lamp = new THREE.Mesh(
-      new THREE.BoxGeometry(3, 2, 3),
+      new THREE.BoxGeometry(4.5, 3, 3),
       new THREE.MeshBasicMaterial({ color }),
     );
-    lamp.position.set(RUNWAY.x - 34 - i * 7, RUNWAY.elevation + 2, RUNWAY.z - RUNWAY.length / 2 + 42);
+    lamp.position.set(RUNWAY.x - 34 - i * 7, RUNWAY.elevation + 2.5, RUNWAY.z - RUNWAY.length / 2 + 42);
     runwayGroup.add(lamp);
     papiLights.push(lamp);
   });
@@ -340,6 +385,53 @@ export function createWorld(scene, seed) {
     runway: RUNWAY,
     start: { x: RUNWAY.x, y: RUNWAY.elevation, z: RUNWAY.z - RUNWAY.length / 2 + 42, heading: 0 },
     terrainHeight,
+    /** Ground height above sea level at (x, z); the same function the flight model uses. */
+    heightAt(x, z) {
+      return terrainHeight(x, z);
+    },
+    /** The current lighting preset name: 'golden', 'dusk' or 'midday'. */
+    get timeOfDay() { return timeOfDay; },
+    /** Switch the sky, sun, fog, sea and clouds to a lighting preset. */
+    setTimeOfDay(name) {
+      if (!TIME_OF_DAY[name]) return timeOfDay;
+      timeOfDay = name;
+      preset = TIME_OF_DAY[name];
+      const dir = new THREE.Vector3(...preset.sunDir).normalize();
+      skyMaterial.uniforms.sunDir.value.copy(dir);
+      skyMaterial.uniforms.zenith.value.set(...preset.zenith);
+      skyMaterial.uniforms.mid.value.set(...preset.mid);
+      skyMaterial.uniforms.horizon.value.set(...preset.horizon);
+      skyMaterial.uniforms.sunColor.value.set(...preset.sunColor);
+      skyMaterial.uniforms.glowColor.value.set(...preset.glowColor);
+      sun.color.setHex(preset.sun);
+      sun.intensity = preset.sunIntensity;
+      sun.position.copy(dir).multiplyScalar(1000);
+      hemi.color.setHex(preset.hemiSky);
+      hemi.groundColor.setHex(preset.hemiGround);
+      hemi.intensity = preset.hemiIntensity;
+      scene.fog.color.setHex(preset.fog);
+      scene.fog.near = preset.fogNear;
+      scene.fog.far = preset.fogFar;
+      seaMaterial.color.setHex(preset.sea);
+      seaMaterial.specular.setHex(preset.seaSpec);
+      cloudMat.color.setHex(preset.cloud);
+      return timeOfDay;
+    },
+    /** Cycle golden hour, dusk and midday; returns the new preset name. */
+    cycleTimeOfDay() {
+      const next = TIME_OF_DAY_ORDER[(TIME_OF_DAY_ORDER.indexOf(timeOfDay) + 1) % TIME_OF_DAY_ORDER.length];
+      return this.setTimeOfDay(next);
+    },
+    /** Drive the PAPI from the aircraft's real glide-path angle to the threshold. */
+    setPapiFrom(x, y, z) {
+      const thresholdZ = RUNWAY.z - RUNWAY.length / 2;
+      const horizontal = Math.max(1, Math.hypot(x - RUNWAY.x, z - thresholdZ));
+      const angle = (Math.atan2(Math.max(0, y - RUNWAY.elevation), horizontal) * 180) / Math.PI;
+      for (let i = 0; i < papiLights.length; i += 1) {
+        papiLights[i].material.color.setHex(angle > papiAngles[i] ? 0xffffff : 0xff2a22);
+      }
+      return angle;
+    },
     runwayAt,
     runwayElevation() {
       return RUNWAY.elevation;

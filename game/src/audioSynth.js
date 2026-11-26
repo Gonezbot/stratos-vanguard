@@ -43,9 +43,17 @@ export function createAudio() {
     if (!AudioContext) return;
     ctx = new AudioContext();
     noiseBuffer = makeNoiseBuffer();
+    // Master gain into a compressor, so loud moments never clip.
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -18;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 8;
+    compressor.attack.value = 0.004;
+    compressor.release.value = 0.18;
+    compressor.connect(ctx.destination);
     master = ctx.createGain();
     master.gain.value = muted ? 0 : 0.5;
-    master.connect(ctx.destination);
+    master.connect(compressor);
 
     turbineFilter = ctx.createBiquadFilter();
     turbineFilter.type = 'lowpass';
@@ -161,6 +169,20 @@ export function createAudio() {
       warnLast = now;
       tone(880, 0.14, 'square', 0.16);
       tone(880, 0.14, 'square', 0.16, 0.18);
+    },
+    /** Stall warning: a falling two-tone warble. */
+    stall() {
+      const now = performance.now();
+      if (now - warnLast < 700) return;
+      warnLast = now;
+      tone(620, 0.18, 'sawtooth', 0.14, 0, 420);
+      tone(520, 0.18, 'sawtooth', 0.14, 0.2, 340);
+    },
+    /** Gear / flap clunk: a low thud and a click. */
+    clunk() {
+      noiseBurst(0.09, 0.5, 240);
+      tone(95, 0.12, 'sine', 0.4, 0, 55);
+      tone(1500, 0.04, 'square', 0.08, 0.05);
     },
     /** Touchdown thud. */
     landed() {

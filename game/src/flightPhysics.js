@@ -3,7 +3,7 @@
 // stall, banked turns, ground / obstacle / water impact and runway landings.
 // Units are metres, metres per second and radians. Heading 0 is +Z (north);
 // heading grows clockwise, so +X is east. Pitch positive is nose up.
-export const STEP = 1 / 60;
+export const STEP = 1 / 120;
 
 export const EVENT_NONE = 0;
 export const EVENT_CRASHED = 1 << 0;
@@ -25,11 +25,24 @@ const ROLL_RATE = 2.6;
 const PITCH_RATE = 1.5;
 const TURN_AUTHORITY = 1.0;
 const LAND_MAX_SPEED = 72;
-const LAND_MAX_SINK = 9;
+const LAND_MAX_SINK = 3;
 const ROTATE_SPEED = 62;
 const FUEL_DRAIN = 0.55;
 const BOOST_DRAIN = 1.35;
+const BOOST_RECHARGE = 22;
 const GROUND_CLEARANCE = 2.2;
+
+/**
+ * Grade a touchdown from sink rate, centreline offset and touchdown zone.
+ * S needs a gentle, centred touchdown in the first third of the runway.
+ */
+export function gradeLanding(sinkRate, centreOffset, zoneFraction) {
+  const sink = Math.abs(sinkRate);
+  if (sink <= 1.2 && centreOffset <= 4 && zoneFraction <= 0.34) return 'S';
+  if (sink <= 2 && centreOffset <= 8 && zoneFraction <= 0.5) return 'A';
+  if (sink <= 2.8 && centreOffset <= 14) return 'B';
+  return 'C';
+}
 
 /** A fresh aircraft state, sitting on the runway threshold ready to roll. */
 export function createFlightState(start) {
@@ -43,6 +56,7 @@ export function createFlightState(start) {
     speed: 0,
     throttle: 0,
     afterburner: false,
+    boostEnergy: 100,
     flaps: false,
     gear: true,
     fuel: 100,
@@ -54,6 +68,7 @@ export function createFlightState(start) {
     lowFuelWarned: false,
     terrainWarned: false,
     stalled: false,
+    lastLanding: null,
   };
 }
 
@@ -84,7 +99,11 @@ export function stepFlight(state, input, dt, world, fuelMultiplier) {
 
   // Throttle: the lever moves in steps, the engine answers smoothly.
   state.throttle = clamp(state.throttle + input.throttleDelta, 0, 1);
-  state.afterburner = input.boost && state.fuel > 0 && state.throttle > 0.55;
+  // Afterburner: a boost meter that drains while lit and recharges when off.
+  const wantBoost = input.boost && state.fuel > 0 && state.throttle > 0.55 && state.boostEnergy > 0;
+  state.afterburner = wantBoost;
+  if (wantBoost) state.boostEnergy = Math.max(0, state.boostEnergy - 34 * dt);
+  else state.boostEnergy = Math.min(100, state.boostEnergy + BOOST_RECHARGE * dt);
 
   // Target speed from the lever; flaps and gear drag, boost pushes past cruise.
   let target = MIN_FLY_SPEED + state.throttle * (CRUISE_SPEED - MIN_FLY_SPEED);
@@ -92,6 +111,9 @@ export function stepFlight(state, input, dt, world, fuelMultiplier) {
   if (state.flaps) target *= 0.82;
   if (state.gear && !state.landed) target *= 0.9;
   if (state.fuel <= 0) target = MIN_FLY_SPEED;
+  // On the ground the jet rolls: no minimum flying speed, so cutting the
+  // throttle stops it and opening it up builds takeoff speed.
+  if (state.landed) target = state.throttle * CRUISE_SPEED;
   const accel = target > state.speed ? (state.afterburner ? 26 : 14) : 20;
   state.speed += clamp(target - state.speed, -accel * dt, accel * dt);
 
@@ -142,7 +164,9 @@ export function stepFlight(state, input, dt, world, fuelMultiplier) {
     }
     state.x += Math.sin(state.heading) * state.speed * dt;
     state.z += Math.cos(state.heading) * state.speed * dt;
-    if (state.speed < 4) state.speed = 0;
+    // A jet rolling to a stop snaps to zero; one opening the throttle keeps
+    // building speed, so only stop it when the target speed is also near zero.
+    if (state.speed < 4 && target <= 4) state.speed = 0;
     return events;
   }
 
@@ -164,15 +188,25 @@ export function stepFlight(state, input, dt, world, fuelMultiplier) {
 
   const runway = world.runwayAt(state.x, state.z);
   if (state.y <= groundY + GROUND_CLEARANCE) {
-    if (runway && state.gear && state.speed <= LAND_MAX_SPEED && state.verticalSpeed > -LAND_MAX_SINK) {
-      state.landed = true;
-      state.y = groundY;
-      state.pitch = 0;
-      state.roll = 0;
-      state.fuel = 100;
-      state.lowFuelWarned = false;
-      events |= EVENT_LANDED | EVENT_REFUELLED;
-      return events;
+    if (runway) {
+      const centreOffset = Math.abs(state.x - runway.x);
+      const zoneFraction = (state.z - (runway.z - runway.length / 2)) / runway.length;
+      const sink = Math.max(0, -state.verticalSpeed);
+      if (state.gear && state.speed <= LAND_MAX_SPEED && state.verticalSpeed > -LAND_MAX_SINK) {
+        state.landed = true;
+        state.y = groundY;
+        state.pitch = 0;
+        state.roll = 0;
+        state.fuel = 100;
+        state.lowFuelWarned = false;
+        state.lastLanding = { grade: gradeLanding(sink, centreOffset, zoneFraction), sink, offset: centreOffset, zone: zoneFraction };
+        events |= EVENT_LANDED | EVENT_REFUELLED;
+        return events;
+      }
+      state.crashed = true;
+      state.crashReason = state.gear ? 'Hard landing' : 'Landed with the gear up';
+      state.y = groundY + GROUND_CLEARANCE;
+      return events | EVENT_CRASHED;
     }
     state.crashed = true;
     state.crashReason = groundY <= 0.5 ? 'Ditched in the sea' : 'Terrain impact';

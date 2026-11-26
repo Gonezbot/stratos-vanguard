@@ -81,7 +81,12 @@ export function createHud(canvas) {
     outlinedText(ctx, `${String(Math.round(view.heading)).padStart(3, '0')}°`, cx, y + 42, 15, WHITE, 'center');
   }
 
-  function verticalTape(x, value, unit, min, max, step, majorStep, format) {
+  /**
+   * A vertical tape (airspeed or altitude). `flip` puts the tick labels on the
+   * right of the tape, for the left-hand tape, so they never run off the
+   * screen edge; the right-hand tape keeps them on the left.
+   */
+  function verticalTape(x, value, unit, min, max, step, majorStep, format, flip = false) {
     const top = 78;
     const bottom = height - 108;
     const mid = (top + bottom) / 2;
@@ -95,10 +100,18 @@ export function createHud(canvas) {
       const major = Math.round(v) % majorStep === 0;
       ctx.strokeStyle = major ? CYAN : DIM;
       ctx.beginPath();
-      ctx.moveTo(x + (major ? -30 : -18), y);
-      ctx.lineTo(x - 10, y);
+      if (flip) {
+        ctx.moveTo(x + (major ? 30 : 18), y);
+        ctx.lineTo(x + 10, y);
+      } else {
+        ctx.moveTo(x + (major ? -30 : -18), y);
+        ctx.lineTo(x - 10, y);
+      }
       ctx.stroke();
-      if (major) text(ctx, format(v), x - 38, y, 11, WHITE, 'right');
+      if (major) {
+        if (flip) text(ctx, format(v), x + 38, y, 11, WHITE, 'left');
+        else text(ctx, format(v), x - 38, y, 11, WHITE, 'right');
+      }
     }
     ctx.fillStyle = 'rgba(4,20,30,0.85)';
     ctx.fillRect(x - 40, mid - 13, 80, 26);
@@ -160,9 +173,9 @@ export function createHud(canvas) {
   }
 
   function radar(view) {
-    const cx = width - 92;
-    const cy = height - 92;
-    const r = 62;
+    const cx = width - 104;
+    const cy = height - 100;
+    const r = 56;
     ctx.fillStyle = 'rgba(3,18,12,0.72)';
     ctx.beginPath();
     ctx.arc(cx, cy, r + 8, 0, Math.PI * 2);
@@ -221,10 +234,51 @@ export function createHud(canvas) {
       y += 24;
     }
     bar('THR', view.throttle, view.boost ? '#ff9a2a' : CYAN, `${Math.round(view.throttle * 100)}%${view.boost ? ' BST' : ''}`);
+    bar('BOOST', view.boostEnergy / 100, '#ff9a2a', view.boostEnergy >= 99 ? 'FULL' : `${Math.round(view.boostEnergy)}`);
     bar('FUEL', view.fuel / 100, view.fuel < 20 ? RED : GREEN, `${Math.round(view.fuel)}`);
     text(ctx, `G ${view.g.toFixed(1)}`, x, y, 13, view.g > 3.5 ? AMBER : WHITE);
     text(ctx, view.gear ? 'GEAR DOWN' : 'GEAR UP', x + 74, y, 11, view.gear ? GREEN : DIM);
-    text(ctx, view.flaps ? 'FLAPS' : '', x + 158, y, 11, GREEN);
+    text(ctx, view.flaps ? 'FLAPS ON' : 'FLAPS OFF', x + 158, y, 11, view.flaps ? GREEN : DIM);
+  }
+
+  /** Guide arrow at the screen edge toward the next ring or the runway. */
+  function guideArrow(view) {
+    if (view.targetX === undefined || view.screen !== 'play') return;
+    const cx = width / 2;
+    const cy = height / 2;
+    const tx = view.targetX;
+    const ty = view.targetY;
+    const dist = view.targetDist;
+    if (view.targetVisible) {
+      // On screen: a small diamond on the target itself.
+      ctx.strokeStyle = CYAN;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty - 9);
+      ctx.lineTo(tx + 9, ty);
+      ctx.lineTo(tx, ty + 9);
+      ctx.lineTo(tx - 9, ty);
+      ctx.closePath();
+      ctx.stroke();
+      return;
+    }
+    const angle = Math.atan2(ty - cy, tx - cx);
+    const edgeX = cx + Math.cos(angle) * (width / 2 - 90);
+    // Keep the arrow clear of the HUD buttons along the bottom edge.
+    const edgeY = Math.max(60, Math.min(height - 110, cy + Math.sin(angle) * (height / 2 - 60)));
+    ctx.save();
+    ctx.translate(edgeX, edgeY);
+    ctx.rotate(angle);
+    ctx.fillStyle = CYAN;
+    ctx.beginPath();
+    ctx.moveTo(16, 0);
+    ctx.lineTo(-10, -11);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-10, 11);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    outlinedText(ctx, `${dist} m`, edgeX, edgeY + 24, 13, CYAN, 'center', '700');
   }
 
   function missionPanel(view) {
@@ -235,7 +289,7 @@ export function createHud(canvas) {
       const t = Math.max(0, view.timeLeft);
       const mm = Math.floor(t / 60);
       const ss = Math.floor(t % 60).toString().padStart(2, '0');
-      outlinedText(ctx, `${mm}:${ss}`, 22, 94, 18, t < 15 ? RED : AMBER, 'left', '700');
+      outlinedText(ctx, `${mm}:${ss}`, 22, 116, 18, t < 15 ? RED : AMBER, 'left', '700');
     }
   }
 
@@ -272,42 +326,68 @@ export function createHud(canvas) {
       text(ctx, mission.brief, width / 2 + 60, y, 12, DIM, 'left');
     });
     outlinedText(ctx, 'ENTER / CLICK TO FLY', width / 2, 330, 20, WHITE, 'center', '800');
-    text(ctx, 'W/S pitch · A/D roll · Q/E yaw · Shift/Ctrl throttle · Space boost · C camera · F flaps/gear', width / 2, 366, 12, DIM, 'center');
-    text(ctx, 'R reset · P pause · H help · M mute · mouse steer: hold left button', width / 2, 386, 12, DIM, 'center');
-    if (view.best > 0) text(ctx, `BEST SCORE ${view.best}`, width / 2, 420, 13, AMBER, 'center', '700');
+    text(ctx, 'W/S pitch (stick: W nose down) · A/D roll · Q/E yaw · Shift/Z throttle · Space boost', width / 2, 366, 12, DIM, 'center');
+    text(ctx, 'C camera · F flaps · G gear · T time of day · I invert · R reset · P pause · H help · M mute', width / 2, 386, 12, DIM, 'center');
+    text(ctx, 'Mouse steer: hold left button and drag (pull down to climb)', width / 2, 404, 12, DIM, 'center');
+    if (view.best > 0) text(ctx, `BEST SCORE ${view.best}`, width / 2, 432, 13, AMBER, 'center', '700');
   }
 
+  /** Results after a mission: a compact panel, at most a third of the frame. */
   function endScreen(view) {
-    ctx.fillStyle = 'rgba(3,10,20,0.6)';
-    ctx.fillRect(0, 0, width, height);
     const crashed = view.screen === 'over';
-    outlinedText(ctx, crashed ? 'AIRCRAFT LOST' : 'MISSION COMPLETE', width / 2, height / 2 - 66, 36, crashed ? RED : GREEN, 'center', '800');
-    if (view.crashReason) text(ctx, view.crashReason, width / 2, height / 2 - 28, 15, WHITE, 'center');
-    text(ctx, `SCORE ${view.score}   RINGS ${view.ringsDone}/${view.ringsTotal}   BEST ${view.best}`, width / 2, height / 2 + 6, 15, WHITE, 'center');
-    outlinedText(ctx, 'R — FLY AGAIN', width / 2, height / 2 + 52, 18, CYAN, 'center', '800');
+    const panelW = Math.min(400, width / 3);
+    const panelX = width - panelW - 24;
+    const panelY = 96;
+    const panelH = crashed ? 190 : 250;
+    ctx.fillStyle = 'rgba(3,10,20,0.78)';
+    ctx.fillRect(panelX, panelY, panelW, panelH);
+    ctx.strokeStyle = crashed ? RED : CYAN;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(panelX, panelY, panelW, panelH);
+    outlinedText(ctx, crashed ? 'AIRCRAFT LOST' : 'MISSION COMPLETE', width / 2, 56, 30, crashed ? RED : GREEN, 'center', '800');
+    if (view.crashReason) text(ctx, view.crashReason, width / 2, 88, 15, WHITE, 'center');
+    let y = panelY + 34;
+    function row(label, value, color = WHITE) {
+      text(ctx, label, panelX + 18, y, 13, DIM, 'left', '700');
+      text(ctx, value, panelX + panelW - 18, y, 13, color, 'right', '700');
+      y += 28;
+    }
+    const mm = Math.floor(view.missionTime / 60);
+    const ss = Math.floor(view.missionTime % 60).toString().padStart(2, '0');
+    row('TIME', `${mm}:${ss}`);
+    row('RINGS', `${view.ringsDone}/${view.ringsTotal}`);
+    row('MAX COMBO', `x${view.maxCombo}`);
+    if (!crashed && view.landingGrade) row('LANDING GRADE', view.landingGrade, view.landingGrade === 'S' ? AMBER : GREEN);
+    row('SCORE', `${view.score}`, CYAN);
+    row('BEST', `${view.best}`, AMBER);
+    outlinedText(ctx, 'R — FLY AGAIN', width / 2, panelY + panelH + 34, 18, CYAN, 'center', '800');
   }
 
   function helpOverlay() {
     ctx.fillStyle = 'rgba(3,10,20,0.82)';
-    ctx.fillRect(width / 2 - 260, 84, 520, 250);
+    ctx.fillRect(width / 2 - 260, 48, 520, 384);
     ctx.strokeStyle = CYAN;
-    ctx.strokeRect(width / 2 - 260, 84, 520, 250);
-    text(ctx, 'CONTROLS', width / 2, 108, 16, CYAN, 'center', '700');
+    ctx.strokeRect(width / 2 - 260, 48, 520, 384);
+    text(ctx, 'CONTROLS', width / 2, 72, 16, CYAN, 'center', '700');
     const lines = [
-      ['W / S or Up / Down', 'pitch'],
+      ['W / S or Up / Down', 'pitch (stick: W nose down, S nose up)'],
       ['A / D or Left / Right', 'roll (bank to turn)'],
       ['Q / E', 'yaw trim'],
-      ['Shift / Ctrl', 'throttle up / down'],
+      ['Shift / Z', 'throttle up / down (or mouse wheel)'],
       ['Space', 'afterburner boost'],
       ['C', 'chase / cockpit camera'],
-      ['F', 'flaps + gear'],
+      ['F', 'flaps'],
+      ['G', 'landing gear'],
+      ['T', 'time of day'],
+      ['I', 'invert pitch'],
       ['Mouse (hold left)', 'steer with the yoke'],
       ['R', 'reset mission'],
-      ['P', 'pause'],
+      ['P / Esc', 'pause'],
+      ['M', 'mute'],
       ['H', 'hide this legend'],
     ];
     lines.forEach(([keys, what], i) => {
-      const y = 134 + i * 18;
+      const y = 100 + i * 22;
       text(ctx, keys, width / 2 - 240, y, 12, WHITE, 'left', '700');
       text(ctx, what, width / 2 - 40, y, 12, DIM, 'left');
     });
@@ -322,11 +402,37 @@ export function createHud(canvas) {
         titleScreen(view);
         return;
       }
+      // The mission is over: only the results panel, not the flight HUD.
+      if (view.screen === 'over' || view.screen === 'landed') {
+        endScreen(view);
+        message(view);
+        if (view.showHelp) helpOverlay();
+        return;
+      }
       headingTape(view);
-      verticalTape(48, view.alt, 'ALT m', Math.max(0, view.alt - 260), view.alt + 260, 20, 100, (v) => String(Math.max(0, Math.round(v))));
-      verticalTape(width - 48, view.knots, 'SPD kt', Math.max(0, view.knots - 130), view.knots + 130, 10, 50, (v) => String(Math.max(0, Math.round(v))));
-      text(ctx, `${Math.round(view.altFt)} ft`, 48, height - 118, 11, DIM, 'center');
+      // Airspeed in knots on the left (labels to the right), altitude in feet
+      // on the right (labels to the left).
+      verticalTape(48, view.knots, 'SPD kt', Math.max(0, view.knots - 130), view.knots + 130, 10, 50, (v) => String(Math.max(0, Math.round(v))), true);
+      verticalTape(width - 48, view.altFt, 'ALT ft', Math.max(0, view.altFt - 850), view.altFt + 850, 100, 500, (v) => String(Math.max(0, Math.round(v))));
+      const vs = Math.round(view.verticalSpeed * 196.85);
+      text(ctx, `VS ${vs >= 0 ? '+' : ''}${vs} fpm`, width - 48, height - 118, 11, vs < -600 ? AMBER : DIM, 'center');
+      text(ctx, `${Math.round(view.alt)} m`, 48, height - 118, 11, DIM, 'center');
       horizon(view);
+      // Flight-path marker: a cyan circle where the velocity vector points.
+      ctx.strokeStyle = CYAN;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(width / 2, height / 2 + 6, 11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(width / 2 - 18, height / 2 + 6);
+      ctx.lineTo(width / 2 - 11, height / 2 + 6);
+      ctx.moveTo(width / 2 + 11, height / 2 + 6);
+      ctx.lineTo(width / 2 + 18, height / 2 + 6);
+      ctx.moveTo(width / 2, height / 2 - 5);
+      ctx.lineTo(width / 2, height / 2 + 1);
+      ctx.stroke();
+      guideArrow(view);
       bars(view);
       missionPanel(view);
       scorePanel(view);
@@ -340,8 +446,12 @@ export function createHud(canvas) {
       }
       if (view.lowFuel) outlinedText(ctx, 'LOW FUEL', width / 2, 96, 16, RED, 'center', '800');
       if (view.terrainWarn) outlinedText(ctx, 'TERRAIN — PULL UP', width / 2, 122, 16, RED, 'center', '800');
+      if (view.crashFlash > 0) {
+        ctx.fillStyle = `rgba(255,60,40,${(view.crashFlash * 0.45).toFixed(2)})`;
+        ctx.fillRect(0, 0, width, height);
+        outlinedText(ctx, 'CRASH', width / 2, height / 2 - 40, 44, RED, 'center', '800');
+      }
       message(view);
-      if (view.screen === 'over' || view.screen === 'landed') endScreen(view);
       if (view.showHelp) helpOverlay();
       if (view.paused) outlinedText(ctx, 'PAUSED', width / 2, height / 2 - 130, 26, WHITE, 'center', '800');
     },
